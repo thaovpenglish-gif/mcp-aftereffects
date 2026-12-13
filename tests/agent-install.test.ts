@@ -151,8 +151,11 @@ describe("cli", () => {
       command: "install-agent",
       version: "26.3",
       dryRun: true,
+      yes: false,
       unknown: [],
     });
+    expect(parseCliArgs(["install-agent", "--yes"])).toMatchObject({ yes: true });
+    expect(parseCliArgs(["install-agent", "-y"])).toMatchObject({ yes: true });
     expect(parseCliArgs(["agent-status", "--dir", "/x", "--bogus"])).toMatchObject({
       command: "agent-status",
       dir: "/x",
@@ -179,12 +182,28 @@ describe("cli", () => {
     expect(await runCli(["install-agent", "--dir", dir, "--dry-run"], (l) => lines.push(l))).toBe(
       0,
     );
-    expect(lines[0]).toContain("would write");
+    // The warning comes first, every time; --dry-run needs no --yes.
+    expect(lines[0]).toContain("WARNING");
+    expect(lines.join("\n")).toContain("EVERY After Effects launch");
+    expect(lines.find((l) => l.includes("would write"))).toBeDefined();
+    await expect(fs.access(dir)).rejects.toThrow();
+
+    // Without --yes: warning, refusal, nothing written.
+    lines.length = 0;
+    const savedYes = process.env.AE_MCP_INSTALL_AGENT_YES;
+    delete process.env.AE_MCP_INSTALL_AGENT_YES;
+    try {
+      expect(await runCli(["install-agent", "--dir", dir], (l) => lines.push(l))).toBe(1);
+    } finally {
+      if (savedYes !== undefined) process.env.AE_MCP_INSTALL_AGENT_YES = savedYes;
+    }
+    expect(lines[0]).toContain("WARNING");
+    expect(lines.join("\n")).toContain("--yes");
     await expect(fs.access(dir)).rejects.toThrow();
 
     lines.length = 0;
-    expect(await runCli(["install-agent", "--dir", dir], (l) => lines.push(l))).toBe(0);
-    expect(lines[0]).toContain("wrote");
+    expect(await runCli(["install-agent", "--dir", dir, "--yes"], (l) => lines.push(l))).toBe(0);
+    expect(lines.find((l) => l.startsWith("wrote"))).toBeDefined();
     await expect(fs.access(path.join(dir, AGENT_STUB_FILENAME))).resolves.toBeUndefined();
 
     lines.length = 0;
@@ -194,6 +213,21 @@ describe("cli", () => {
     lines.length = 0;
     expect(await runCli(["uninstall-agent", "--dir", dir], (l) => lines.push(l))).toBe(0);
     expect(lines[0]).toContain("removed");
+  });
+
+  it("accepts AE_MCP_INSTALL_AGENT_YES=1 in place of --yes", async () => {
+    const lines: string[] = [];
+    const dir = path.join(tmp, "startup-env");
+    const savedYes = process.env.AE_MCP_INSTALL_AGENT_YES;
+    process.env.AE_MCP_INSTALL_AGENT_YES = "1";
+    try {
+      expect(await runCli(["install-agent", "--dir", dir], (l) => lines.push(l))).toBe(0);
+    } finally {
+      if (savedYes === undefined) delete process.env.AE_MCP_INSTALL_AGENT_YES;
+      else process.env.AE_MCP_INSTALL_AGENT_YES = savedYes;
+    }
+    expect(lines[0]).toContain("WARNING");
+    await expect(fs.access(path.join(dir, AGENT_STUB_FILENAME))).resolves.toBeUndefined();
   });
 
   it("lists instances without failing when none are registered", async () => {

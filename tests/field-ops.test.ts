@@ -7,7 +7,9 @@
 
 import * as path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import * as os from "node:os";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RUNTIME_DIR } from "../src/config.js";
 import { getOp } from "../src/registry.js";
@@ -16,6 +18,14 @@ import { renderFrameTool } from "../src/tools/render-frame.js";
 // Importing the operation registry for its registration side effects.
 import "../src/operations/index.js";
 import { nullTransport } from "./helpers/null-transport.js";
+
+// Output paths go through the path policy: allow the temp dir for these tests.
+beforeEach(() => {
+  process.env.AE_MCP_ALLOWED_DIRS = os.tmpdir();
+});
+afterEach(() => {
+  delete process.env.AE_MCP_ALLOWED_DIRS;
+});
 
 interface DoResponse {
   isError?: boolean;
@@ -326,7 +336,7 @@ describe("render.variants", () => {
       op.toJsx({
         comp: "Main",
         variants: [...variants, { name: "B", sets: [] }],
-        outputPath: "C:/out/x.mov",
+        outputPath: path.join(os.tmpdir(), "out", "x.mov"),
       }),
     ).toContain("must contain {name} or {index}");
   });
@@ -335,7 +345,7 @@ describe("render.variants", () => {
     const jsx = getOp("render.variants")!.toJsx({
       comp: "Main",
       variants,
-      outputPath: "C:/out/{name}.mov",
+      outputPath: path.join(os.tmpdir(), "out", "{name}.mov"),
       renderTemplate: "Best Settings",
     });
     expect(jsx).toContain("_ex.render = false");
@@ -378,13 +388,14 @@ describe("ae_render_frame contactSheet / analyze", () => {
       {
         compNameOrId: "Main",
         times: [0, 1],
-        outPath: path.join(process.cwd(), "out", "f.png"),
+        outPath: path.join(os.tmpdir(), "out", "f.png"),
         contactSheet: { outPath: path.join(RUNTIME_DIR, "sheet.png") },
       },
       transport,
     )) as DoResponse;
     expect(res.isError).toBe(true);
-    expect(res.structuredContent?.error?.code).toBe("IO");
+    expect(res.structuredContent?.error?.code).toBe("FORBIDDEN");
+    expect(res.structuredContent?.error?.message).toContain("IPC mailbox");
     expect(transport.calls).toHaveLength(0);
   });
 });

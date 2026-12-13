@@ -14,17 +14,17 @@
 // when it is not rather than starting an AE nothing can talk to.
 
 import { spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs } from "node:fs";
 import * as path from "node:path";
 
 import { agentInstallStatus } from "../agent-install.js";
 import {
   HEARTBEAT_STALE_MS,
   instanceDirFor,
-  rejectedOutputPath,
   resolveAfterFxPath,
   sanitizeInstanceId,
 } from "../config.js";
+import { checkPath } from "../path-policy.js";
 import { jsxFail, jsxVal, registerOp } from "../registry.js";
 import type { AeTransport } from "../transport/AeTransport.js";
 import {
@@ -114,6 +114,11 @@ registerOp({
 registerOp({
   name: "instance.start",
   category: "instance",
+  pathParams: [
+    { name: "project", access: "read" },
+    { name: "copyFrom", access: "read" },
+    { name: "copyTo", access: "write" },
+  ],
   description:
     "Start a NEW After Effects instance (AfterFX.exe -m) named `name`, wait until its agent registers, " +
     "and optionally open a project in it — or a COPY of one (`copyFrom`), which is the safe way to work " +
@@ -149,7 +154,7 @@ registerOp({
       name: "copyTo",
       type: "string",
       description:
-        "Where `copyFrom` is copied to (default: next to the original as <stem>__<name>.aep). Overwritten if present.",
+        "Where `copyFrom` is copied to (default: next to the original as <stem>__<name>.aep). Must be inside AE_MCP_ALLOWED_DIRS; an existing file is overwritten only if it is a .aep.",
       required: false,
     },
     {
@@ -173,27 +178,48 @@ registerOp({
     // Input problems first, environment problems second, side effects last:
     // a bad path is the caller's to fix regardless of what is installed, and
     // nothing gets copied for a launch that will not happen.
+    // Every path goes through the path policy (AE_MCP_ALLOWED_DIRS) — ae_do
+    // already did so for the declared params; repeated here so a direct
+    // caller gets the same guarantee, and because the DEFAULT copyTo is
+    // computed below and was never seen by ae_do.
     let projectToOpen: string | null = null;
     let copiedFrom: string | null = null;
     let copyTo: string | null = null;
+    let mayOverwrite = false;
     if (typeof args.copyFrom === "string" && args.copyFrom) {
-      const src = path.resolve(args.copyFrom);
+      const srcCheck = checkPath(args.copyFrom, "read", "copyFrom");
+      if (!srcCheck.ok)
+        return fail(srcCheck.error, { errorCode: "FORBIDDEN", hint: srcCheck.hint });
+      const src = srcCheck.path;
       if (!(await exists(src))) return fail(`copyFrom not found: ${src}`, { errorCode: "IO" });
       const ext = path.extname(src) || ".aep";
-      copyTo =
+      const requested =
         typeof args.copyTo === "string" && args.copyTo
-          ? path.resolve(args.copyTo)
+          ? args.copyTo
           : path.join(path.dirname(src), `${path.basename(src, ext)}__${name}${ext}`);
+      const dstCheck = checkPath(requested, "write", "copyTo");
+      if (!dstCheck.ok)
+        return fail(dstCheck.error, { errorCode: "FORBIDDEN", hint: dstCheck.hint });
+      copyTo = dstCheck.path;
       if (copyTo === src)
         return fail("copyTo must differ from copyFrom", { errorCode: "INVALID_ARGS" });
-      // Same rule as every other path this server writes to: never into the
-      // mailbox, which would turn a project copy into planted mail.
-      const rejected = rejectedOutputPath(copyTo);
-      if (rejected) return fail(rejected, { errorCode: "IO" });
+      // Overwriting is only ever acceptable for a project file: a .aep inside
+      // an allowed directory (the policy check above guarantees the latter).
+      // Anything else that already exists is left alone.
+      mayOverwrite = path.extname(copyTo).toLowerCase() === ".aep";
+      if (!mayOverwrite && (await exists(copyTo))) {
+        return fail(
+          `copyTo already exists and is not a .aep project file: ${copyTo} — refusing to overwrite it`,
+          { errorCode: "IO", hint: "Pick a destination that does not exist yet, or a .aep path." },
+        );
+      }
       copiedFrom = src;
       projectToOpen = copyTo;
     } else if (typeof args.project === "string" && args.project) {
-      projectToOpen = path.resolve(args.project);
+      const projCheck = checkPath(args.project, "read", "project");
+      if (!projCheck.ok)
+        return fail(projCheck.error, { errorCode: "FORBIDDEN", hint: projCheck.hint });
+      projectToOpen = projCheck.path;
       if (!(await exists(projectToOpen)))
         return fail(`project not found: ${projectToOpen}`, { errorCode: "IO" });
     }
@@ -225,7 +251,10 @@ registerOp({
 
     if (copiedFrom !== null && copyTo !== null) {
       await fs.mkdir(path.dirname(copyTo), { recursive: true });
-      await fs.copyFile(copiedFrom, copyTo);
+      // COPYFILE_EXCL closes the gap between the existence check above and
+      // the copy: a non-.aep destination that appeared meanwhile is not
+      // overwritten either.
+      await fs.copyFile(copiedFrom, copyTo, mayOverwrite ? 0 : fsConstants.COPYFILE_EXCL);
     }
 
     const plan = buildInstanceLaunchPlan(exe, name);

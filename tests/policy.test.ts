@@ -11,6 +11,7 @@ import {
   denyTool,
   evalRunEnabled,
   policySummary,
+  prefWritesEnabled,
   readOnlyMode,
 } from "../src/policy.js";
 import { getOp } from "../src/registry.js";
@@ -24,7 +25,12 @@ import "../src/operations/index.js";
 import "../src/operations/eval.js";
 import { nullTransport } from "./helpers/null-transport.js";
 
-const ENV_KEYS = ["AE_MCP_READONLY", "AE_MCP_ALLOW_CATEGORIES", "AE_MCP_ENABLE_EVAL"] as const;
+const ENV_KEYS = [
+  "AE_MCP_READONLY",
+  "AE_MCP_ALLOW_CATEGORIES",
+  "AE_MCP_ENABLE_EVAL",
+  "AE_MCP_ENABLE_PREFS",
+] as const;
 
 afterEach(() => {
   for (const key of ENV_KEYS) delete process.env[key];
@@ -131,12 +137,17 @@ describe("AE_MCP_READONLY", () => {
     const withheld = ALL_TOOLS.filter((t) => denyTool(t.name, t.blockedInReadOnly) !== null).map(
       (t) => t.name,
     );
-    expect(withheld.toSorted()).toEqual(["ae_project_import_json", "ae_save_project"]);
+    // ae_project_export_json writes a file (outPath), so it counts as a write.
+    expect(withheld.toSorted()).toEqual([
+      "ae_project_export_json",
+      "ae_project_import_json",
+      "ae_save_project",
+    ]);
     const kept = ALL_TOOLS.filter((t) => denyTool(t.name, t.blockedInReadOnly) === null).map(
       (t) => t.name,
     );
     expect(kept).toContain("ae_render_frame");
-    expect(kept).toContain("ae_project_export_json");
+    expect(kept).not.toContain("ae_project_export_json");
     // ae_do survives so the read-only operations stay reachable; each call is
     // gated by denyOperation instead.
     expect(kept).toContain("ae_do");
@@ -189,6 +200,79 @@ describe("AE_MCP_ALLOW_CATEGORIES", () => {
   });
 });
 
+describe("AE_MCP_ENABLE_PREFS", () => {
+  const WRITES = ["pref.set", "pref.delete", "pref.set_setting"];
+
+  it("disables preference writes by default, even with confirm: true", async () => {
+    expect(prefWritesEnabled()).toBe(false);
+    for (const name of WRITES) {
+      const denial = denyOperation(getOp(name)!);
+      expect(denial, name).not.toBeNull();
+      expect(denial!.hint).toContain("AE_MCP_ENABLE_PREFS=1");
+    }
+    const transport = nullTransport();
+    const res = await doTool.handler(
+      {
+        operation: "pref.set",
+        args: { section: "S", key: "K", value: 1, confirm: true },
+      },
+      transport,
+    );
+    expect(res.isError).toBe(true);
+    expect((structured(res).error as { code: string }).code).toBe("FORBIDDEN");
+    expect(transport.calls).toHaveLength(0);
+  });
+
+  it("keeps preference reads available", () => {
+    expect(denyOperation(getOp("pref.get")!)).toBeNull();
+    expect(denyOperation(getOp("pref.get_setting")!)).toBeNull();
+  });
+
+  it("allows the writes with AE_MCP_ENABLE_PREFS=1 (confirm still required)", async () => {
+    process.env.AE_MCP_ENABLE_PREFS = "1";
+    for (const name of WRITES) expect(denyOperation(getOp(name)!), name).toBeNull();
+    const transport = nullTransport({ result: { result: { ok: true }, context: {} } });
+    const res = await doTool.handler(
+      { operation: "pref.set", args: { section: "S", key: "K", value: 1, confirm: true } },
+      transport,
+    );
+    expect(res.isError).toBeFalsy();
+    expect(transport.calls).toHaveLength(1);
+  });
+
+  it("read-only mode wins over the opt-in", () => {
+    process.env.AE_MCP_ENABLE_PREFS = "1";
+    process.env.AE_MCP_READONLY = "1";
+    expect(prefWritesEnabled()).toBe(false);
+    expect(denyOperation(getOp("pref.set")!)).not.toBeNull();
+  });
+
+  it("hides the write operations from ae_catalog until enabled", async () => {
+    const res = await catalogTool.handler({ category: "pref" }, nullTransport());
+    const text = JSON.stringify(res);
+    expect(text).toContain("pref.get");
+    expect(text).not.toContain("pref.set_setting");
+  });
+
+  it("batch.run refuses a pref write child too", () => {
+    const jsx = getOp("batch.run")!.toJsx({
+      ops: [{ operation: "pref.set", args: { section: "S", key: "K", value: 1, confirm: true } }],
+    });
+    expect(jsx).toContain("AE_MCP_ENABLE_PREFS");
+    expect(jsx).not.toContain("savePrefAs");
+  });
+});
+
+describe("AE_MCP_READONLY blocks ae_project_export_json", () => {
+  it("counts the export tool as a write", () => {
+    const tool = ALL_TOOLS.find((t) => t.name === "ae_project_export_json")!;
+    expect(tool.blockedInReadOnly).toBe(true);
+    expect(denyTool(tool.name, tool.blockedInReadOnly)).toBeNull();
+    process.env.AE_MCP_READONLY = "1";
+    expect(denyTool(tool.name, tool.blockedInReadOnly)).not.toBeNull();
+  });
+});
+
 describe("policySummary", () => {
   it("describes the active configuration", () => {
     expect(policySummary()).toContain("readonly=off");
@@ -197,5 +281,6 @@ describe("policySummary", () => {
     expect(policySummary()).toContain("readonly=ON");
     expect(policySummary()).toContain("categories=keyframe");
     expect(policySummary()).toContain("eval.run=disabled");
+    expect(policySummary()).toContain("pref writes=disabled");
   });
 });

@@ -10,6 +10,8 @@
 // so an undo child has no way to get what it needs and is refused instead.
 
 import { readFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -17,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { getOp, wantsDialogSuppression, wantsUndoGroup } from "../src/registry.js";
 import { doTool } from "../src/tools/do.js";
 import "../src/operations/index.js";
+import { withEnv } from "./helpers/env.js";
 import { nullTransport } from "./helpers/null-transport.js";
 
 const DISPATCHER = readFileSync(
@@ -92,9 +95,11 @@ describe("dialog suppression", () => {
 
   it("ae_do sends undoGroup:false but suppressDialogs:true for project.open", async () => {
     const transport = nullTransport(OK_RESPONSE);
-    await doTool.handler(
-      { operation: "project.open", args: { path: "C:/missing.aep" } },
-      transport,
+    await withEnv({ AE_MCP_ALLOWED_DIRS: os.tmpdir() }, () =>
+      doTool.handler(
+        { operation: "project.open", args: { path: path.join(os.tmpdir(), "missing.aep") } },
+        transport,
+      ),
     );
     expect(transport.calls[0].undoGroup).toBe(false);
     expect(transport.calls[0].suppressDialogs).toBe(true);

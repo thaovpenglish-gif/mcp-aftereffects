@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { runCli } from "./cli.js";
 import { RUNTIME_DIR, instanceTargetFromEnv } from "./config.js";
 import { errorResult } from "./errors.js";
+import { pathPolicySummary } from "./path-policy.js";
 import { denyTool, policySummary, readOnlyMode } from "./policy.js";
 import { FileIpcTransport } from "./transport/FileIpcTransport.js";
 
@@ -101,7 +102,14 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (transport.startupRefusal !== null) {
+    console.error(`[mcp-aftereffects] FATAL: ${transport.startupRefusal}`);
+    process.exitCode = 1;
+    return;
+  }
+
   console.error(`[mcp-aftereffects] policy: ${policySummary()}`);
+  console.error(`[mcp-aftereffects] paths: ${pathPolicySummary()}`);
   console.error(`[mcp-aftereffects] mailbox: ${RUNTIME_DIR}`);
   console.error(`[mcp-aftereffects] ${await instanceBanner()}`);
   if (readOnlyMode()) {

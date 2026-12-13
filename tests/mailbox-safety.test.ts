@@ -4,7 +4,15 @@
 // keep that boundary meaningful — nothing we control writes into it, and a
 // mailbox anyone can write to is reported rather than used silently.
 
-import { mkdtempSync, chmodSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -13,6 +21,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   RUNTIME_DIR,
   rejectedOutputPath,
+  runtimeDirRefusal,
   uncheckedMailboxAclWarning,
   unsafePointerDirWarning,
   unsafeRuntimeDirWarning,
@@ -38,7 +47,7 @@ describe("output paths cannot target the mailbox", () => {
       transport,
     );
     expect(res.isError).toBe(true);
-    expect(errorCode(res)).toBe("IO");
+    expect(errorCode(res)).toBe("FORBIDDEN");
     expect(transport.calls).toHaveLength(0);
   });
 
@@ -46,7 +55,7 @@ describe("output paths cannot target the mailbox", () => {
     const transport = nullTransport();
     const res = await projectExportTool.handler({ outPath: inside }, transport);
     expect(res.isError).toBe(true);
-    expect(errorCode(res)).toBe("IO");
+    expect(errorCode(res)).toBe("FORBIDDEN");
     expect(transport.calls).toHaveLength(0);
   });
 
@@ -59,10 +68,18 @@ describe("output paths cannot target the mailbox", () => {
   it("still allows ordinary paths", async () => {
     const transport = nullTransport();
     const outside = path.join(os.tmpdir(), "mcp-ae-check.png");
-    const res = await renderFrameTool.handler(
-      { compNameOrId: "Main", time: 0, outPath: outside },
-      transport,
-    );
+    // Even with the temp dir (the mailbox's parent) on the allow-list, the
+    // mailbox itself stays refused — the tests above — while siblings pass.
+    process.env.AE_MCP_ALLOWED_DIRS = os.tmpdir();
+    let res;
+    try {
+      res = await renderFrameTool.handler(
+        { compNameOrId: "Main", time: 0, outPath: outside },
+        transport,
+      );
+    } finally {
+      delete process.env.AE_MCP_ALLOWED_DIRS;
+    }
     expect(errorCode(res)).toBeUndefined();
     expect(transport.calls).toHaveLength(1);
   });
@@ -159,5 +176,103 @@ describe("unverified Windows ACL", () => {
       delete process.env.AE_MCP_RUNTIME_DIR;
       vi.resetModules();
     }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("unsafe AE_MCP_RUNTIME_DIR refuses to start", () => {
+  const custom = { isCustom: true };
+
+  it("accepts a private directory owned by the current user", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-ae-rt-"));
+    try {
+      chmodSync(dir, 0o700);
+      expect(runtimeDirRefusal(dir, custom)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a world-writable or group-writable directory", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-ae-rt-"));
+    try {
+      chmodSync(dir, 0o777);
+      const world = runtimeDirRefusal(dir, custom);
+      expect(world).toContain("world-writable");
+      expect(world).toContain("AE_MCP_RUNTIME_DIR");
+      chmodSync(dir, 0o770);
+      expect(runtimeDirRefusal(dir, custom)).toContain("group-writable");
+    } finally {
+      chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a directory owned by someone else", () => {
+    // /usr is root-owned and not world-writable: only the owner check fires.
+    expect(runtimeDirRefusal("/usr", custom)).toContain("not the current user");
+  });
+
+  it("refuses a shared temp root itself", () => {
+    expect(runtimeDirRefusal("/tmp", custom)).toContain("shared temp directory");
+    expect(runtimeDirRefusal("/var/tmp", custom)).toContain("shared temp directory");
+  });
+
+  it("under a shared temp root, needs a per-user subdir that is ours and mode 700", () => {
+    // A scratch dir stands in for /tmp so the test creates nothing there.
+    const shared = realpathSync(mkdtempSync(path.join(os.tmpdir(), "mcp-ae-shared-")));
+    const probe = { isCustom: true, sharedRoots: [shared] };
+    try {
+      const perUser = path.join(shared, "me");
+      mkdirSync(perUser, { mode: 0o700 });
+      chmodSync(perUser, 0o700);
+      expect(runtimeDirRefusal(path.join(perUser, "runtime"), probe)).toBeNull();
+      chmodSync(perUser, 0o755);
+      expect(runtimeDirRefusal(path.join(perUser, "runtime"), probe)).toContain("mode 700");
+      chmodSync(perUser, 0o700);
+      expect(runtimeDirRefusal(path.join(perUser, "runtime"), { ...probe, uid: 987654 })).toContain(
+        "not the current user",
+      );
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  it("allows a not-yet-existing per-user subdir under /tmp (created 0700 by the transport)", () => {
+    expect(runtimeDirRefusal(`/tmp/mcp-ae-absent-${process.pid}-xyz/runtime`, custom)).toBeNull();
+  });
+
+  it("follows symlinks before judging", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-ae-rt-"));
+    try {
+      symlinkSync("/usr", path.join(dir, "link"));
+      expect(runtimeDirRefusal(path.join(dir, "link"), custom)).toContain("not the current user");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the transport refuses the directory and creates or writes nothing in it", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-ae-rt-"));
+    chmodSync(dir, 0o777);
+    process.env.AE_MCP_RUNTIME_DIR = dir;
+    try {
+      vi.resetModules();
+      const { FileIpcTransport } = await import("../src/transport/FileIpcTransport.js");
+      const transport = new FileIpcTransport({ instance: null });
+      expect(transport.startupRefusal).toContain("world-writable");
+      const res = await transport.execute({ code: "return 1;", label: "t" });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("AE_MCP_RUNTIME_DIR");
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      delete process.env.AE_MCP_RUNTIME_DIR;
+      vi.resetModules();
+      chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("only applies to an AE_MCP_RUNTIME_DIR override", () => {
+    expect(runtimeDirRefusal("/tmp", { isCustom: false })).toBeNull();
   });
 });

@@ -1,10 +1,12 @@
 // Render queue operations.
 
+import { checkPath } from "../path-policy.js";
 import { registerOp, jsxFail, jsxVal, jsxCompPreamble } from "../registry.js";
 
 registerOp({
   name: "render.add_to_queue",
   category: "render",
+  pathParams: [{ name: "outputPath", access: "write" }],
   description: "Add a composition to the render queue. Optionally set output path.",
   params: [
     { name: "comp", type: "any", description: "Comp name or id", required: true },
@@ -96,6 +98,7 @@ function jsxRqItemPreamble(args: Record<string, unknown>): string {
 registerOp({
   name: "render.set_output",
   category: "render",
+  pathParams: [{ name: "outputPath", access: "write" }],
   description:
     "Configure a render-queue item: render/output templates, output path, time span, render flag, skipFrames, logType, postRenderAction. Discover template names with render.list_templates; raw settings via render.get_settings / render.set_settings.",
   params: [
@@ -346,6 +349,40 @@ registerOp({
   },
 });
 
+/**
+ * The "Output File Info" group of OutputModule.setSettings is a second way to
+ * set a render's destination, so it gets the same path policy as outputPath.
+ * Only "Full Flat Path" is accepted (checked and canonicalized); the
+ * Base Path / Subfolder Path / File Name / File Template pieces would assemble
+ * a destination this side never sees whole, so they are refused. Returns the
+ * settings to send, or an error string.
+ */
+function checkOutputFileInfo(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  for (const key of Object.keys(out)) {
+    if (key.trim().toLowerCase() !== "output file info") continue;
+    const info = out[key];
+    if (info === null || typeof info !== "object" || Array.isArray(info)) {
+      return `settings["${key}"] must be an object with a "Full Flat Path"`;
+    }
+    const next: Record<string, unknown> = {};
+    for (const [sub, value] of Object.entries(info as Record<string, unknown>)) {
+      if (sub.trim().toLowerCase() !== "full flat path") {
+        return (
+          `settings["${key}"]["${sub}"] is not accepted — set the destination as one absolute path ` +
+          `("Full Flat Path", or render.set_output's outputPath) so it can be checked against AE_MCP_ALLOWED_DIRS`
+        );
+      }
+      const check = checkPath(value, "write", `render.set_om_settings: ${key}.${sub}`);
+      if (!check.ok) return `${check.error} — ${check.hint}`;
+      next[sub] = check.path;
+    }
+    out[key] = next;
+  }
+  return out;
+}
+
 registerOp({
   name: "render.set_om_settings",
   category: "render",
@@ -373,13 +410,15 @@ registerOp({
     },
   ],
   toJsx(args) {
+    const settings = checkOutputFileInfo(args.settings);
+    if (typeof settings === "string") return jsxFail(settings);
     return `
             ${jsxRqItemPreamble(args)}
             var _om = null;
             try { _om = _rqi.outputModule(${jsxVal(args.outputModuleIndex ?? 1)}); } catch (eOm) {}
             if (!_om) return { ok: false, error: "no output module at index " + ${jsxVal(args.outputModuleIndex ?? 1)} };
             if (typeof _om.setSettings !== "function") return { ok: false, error: "setSettings needs AE 13.0+" };
-            try { _om.setSettings(${jsxVal(args.settings)}); } catch (eSs) { return { ok: false, error: "setSettings failed: " + AE.errText(eSs) }; }
+            try { _om.setSettings(${jsxVal(settings)}); } catch (eSs) { return { ok: false, error: "setSettings failed: " + AE.errText(eSs) }; }
             var _after = null;
             try { _after = _om.getSettings(GetSettingsFormat.STRING_SETTABLE); } catch (eAf) {}
             return { ok: true, queueIndex: _qi, outputModuleIndex: ${jsxVal(args.outputModuleIndex ?? 1)}, settings: _after };
@@ -531,6 +570,7 @@ registerOp({
 registerOp({
   name: "render.variants",
   category: "render",
+  pathParams: [{ name: "outputPath", access: "write" }],
   description:
     "Render the same comp several times with different property values — a slider that switches a state, a text that changes per version — in ONE call. Each variant sets its values (static properties only; keyed ones are refused), renders through a temporary queue item to outputPath with {name}/{index} substituted, then the original values are restored. Other queue items are not rendered. Blocks until done: raise timeoutMs.",
   params: [
@@ -605,10 +645,22 @@ registerOp({
         "outputPath must contain {name} or {index} when rendering more than one variant, or every render overwrites the last",
       );
     }
+    // Expand every variant's output path HERE and run each through the path
+    // policy: a variant name is caller-supplied too, and "{name}" = ".." or the
+    // name of a symlink would otherwise move the render outside the checked
+    // directory. AE receives only the expanded, canonical paths.
+    const outPaths: string[] = [];
+    for (const [i, v] of variants.entries()) {
+      const safe = String((v as { name: string }).name).replace(/[\\/:*?"<>|]/g, "_");
+      const expanded = template.replace(/\{name\}/g, safe).replace(/\{index\}/g, String(i));
+      const check = checkPath(expanded, "write", `render.variants: variants[${i}] outputPath`);
+      if (!check.ok) return jsxFail(`${check.error} — ${check.hint}`);
+      outPaths.push(check.path);
+    }
     return `
             ${jsxCompPreamble(args)}
             var _variants = ${jsxVal(variants)};
-            var _tpl = ${jsxVal(template)};
+            var _outPaths = ${jsxVal(outPaths)};
             var rq = app.project.renderQueue;
             // Only the temporary item may render: park every existing item.
             var _parked = [];
@@ -638,8 +690,7 @@ registerOp({
                             _restore.push({ prop: _prop, value: AE.readValue(_prop) });
                             AE.writeValue(_prop, _s.value);
                         }
-                        var _safe = String(_v.name).replace(/[\\\\\\/:*?"<>|]/g, "_");
-                        var _path = _tpl.replace(/\\{name\\}/g, _safe).replace(/\\{index\\}/g, String(_vi));
+                        var _path = _outPaths[_vi];
                         _rqi = rq.items.add(_comp);
                         ${args.renderTemplate !== undefined ? `var _wr = AE.applyTemplate(_rqi, ${jsxVal(args.renderTemplate)}, "renderTemplate"); if (_wr) _entry.warnings.push(_wr);` : ""}
                         var _om = _rqi.outputModule(1);

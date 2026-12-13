@@ -1,8 +1,8 @@
 import { promises as fs } from "node:fs";
-import * as path from "node:path";
 import { z } from "zod";
 
 import { errorResult } from "../errors.js";
+import { checkPath } from "../path-policy.js";
 import { validateAeProjectDoc } from "../validate.js";
 import { defineTool, jsonResult, toMcpResult } from "./define-tool.js";
 
@@ -20,7 +20,7 @@ export const projectImportTool = defineTool({
       .string()
       .optional()
       .describe(
-        "Absolute path to a JSON document produced by ae_project_export_json. Mutually exclusive with `json`.",
+        "Absolute path to a JSON document produced by ae_project_export_json (must be inside AE_MCP_ALLOWED_DIRS). Mutually exclusive with `json`.",
       ),
     json: z
       .unknown()
@@ -48,14 +48,45 @@ export const projectImportTool = defineTool({
   handler: async (args, transport) => {
     let doc: unknown;
     if (args.inPath) {
-      const abs = path.resolve(args.inPath);
+      const check = checkPath(args.inPath, "read", "inPath");
+      if (!check.ok) {
+        return errorResult("FORBIDDEN", check.error, {
+          details: { inPath: args.inPath },
+          hint: check.hint,
+        });
+      }
+      const abs = check.path;
+      let text: string;
       try {
-        doc = JSON.parse(await fs.readFile(abs, "utf8"));
+        const st = await fs.stat(abs);
+        if (!st.isFile()) throw new Error("not a regular file");
+        if (st.size > MAX_IMPORT_BYTES) {
+          throw new Error(`file is ${st.size} bytes, over the ${MAX_IMPORT_BYTES}-byte limit`);
+        }
+        text = await fs.readFile(abs, "utf8");
       } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
         return errorResult(
           "IO",
-          `cannot read project document at ${abs}: ${err instanceof Error ? err.message : String(err)}`,
+          `cannot read project document at ${abs}: ${code ?? (err instanceof Error ? err.message : String(err))}`,
           { details: { inPath: abs } },
+        );
+      }
+      try {
+        doc = JSON.parse(text);
+      } catch (err) {
+        // Never echo the parser's message: V8 quotes the start of the input
+        // ("Unexpected token 'x', \"<first bytes>\"... is not valid JSON"),
+        // which would hand the first bytes of any non-JSON file back to the
+        // caller. Report only where parsing stopped.
+        const pos = /position (\d+)/.exec(err instanceof Error ? err.message : "")?.[1];
+        return errorResult(
+          "IO",
+          `${abs} is not a valid JSON document${pos !== undefined ? ` (parse error at byte offset ${pos})` : ""}`,
+          {
+            details: { inPath: abs },
+            hint: "inPath must point to a document produced by ae_project_export_json.",
+          },
         );
       }
     } else if (args.json !== undefined) {
@@ -97,6 +128,18 @@ export const projectImportTool = defineTool({
       });
     }
 
+    // Footage file references inside the document are paths AE will open on
+    // import — caller-supplied paths like any other, so the same policy
+    // applies. Checked after dryRun (which never reaches AE) and regardless of
+    // skipValidation (which is about schema shape, not about trust).
+    const footage = checkFootagePaths(doc);
+    if (!footage.ok) {
+      return errorResult("FORBIDDEN", footage.error, {
+        details: { item: footage.item },
+        hint: footage.hint,
+      });
+    }
+
     // The document travels as `payload`, NOT inlined into the generated source.
     // A real project serializes to megabytes; embedding that as an ExtendScript
     // literal meant handing the ES3 parser a multi-megabyte expression and
@@ -114,6 +157,31 @@ export const projectImportTool = defineTool({
     return toMcpResult(result);
   },
 });
+
+/** Largest JSON document inPath will read (256 MiB). */
+const MAX_IMPORT_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Run every `sourceKind: "file"` footage path in the document through the path
+ * policy, replacing each with its canonical form in place. Defensive about
+ * shape: skipValidation may hand us anything.
+ */
+function checkFootagePaths(
+  doc: unknown,
+): { ok: true } | { ok: false; error: string; hint: string; item: string } {
+  const items = (doc as { items?: unknown } | null)?.items;
+  if (!Array.isArray(items)) return { ok: true };
+  for (const [i, it] of items.entries()) {
+    if (!it || typeof it !== "object") continue;
+    const item = it as { sourceKind?: unknown; file?: unknown; name?: unknown };
+    if (item.sourceKind !== "file" || item.file === null || item.file === undefined) continue;
+    const label = `items[${i}]${typeof item.name === "string" ? ` ('${item.name}')` : ""}.file`;
+    const check = checkPath(item.file, "read", label);
+    if (!check.ok) return { ok: false, error: check.error, hint: check.hint, item: label };
+    item.file = check.path;
+  }
+  return { ok: true };
+}
 
 function summarizePlan(doc: unknown): Record<string, number | unknown> {
   const items = (doc as { items?: Array<{ type: string; layers?: unknown[] }> }).items ?? [];

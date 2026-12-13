@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { errorResult } from "../errors.js";
+import { checkPath } from "../path-policy.js";
 import { jsxVal } from "../registry.js";
 import { defineTool, toMcpResult } from "./define-tool.js";
 
@@ -16,13 +18,26 @@ export const saveProjectTool = defineTool({
       .string()
       .optional()
       .describe(
-        "Optional absolute path to save the project to (Save As). If omitted, save to the existing path — " +
-          "errors if the project has never been saved.",
+        "Optional absolute path to save the project to (Save As); must be inside AE_MCP_ALLOWED_DIRS. " +
+          "If omitted, save to the existing path — errors if the project has never been saved.",
       ),
   },
   handler: async (args, transport) => {
+    // Save As writes wherever it is told — check it on this side, then hand AE
+    // the canonical path only.
+    let savePath: string | null = null;
+    if (args.path !== undefined && args.path !== "") {
+      const check = checkPath(args.path, "write", "path");
+      if (!check.ok) {
+        return errorResult("FORBIDDEN", check.error, {
+          details: { path: args.path },
+          hint: check.hint,
+        });
+      }
+      savePath = check.path;
+    }
     const code = `
-        var _path = ${jsxVal(args.path ?? null)};
+        var _path = ${jsxVal(savePath)};
         if (_path) {
             var f = new File(_path);
             app.project.save(f);

@@ -3,7 +3,7 @@
 // These assert on generated JSX text only — whether AE accepts the calls is
 // covered by the e2e suites.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { getOp, listOps } from "../src/registry.js";
 import { doTool } from "../src/tools/do.js";
@@ -655,6 +655,15 @@ describe("small parity ops", () => {
 });
 
 describe("app-config consent gate", () => {
+  // pref.set_setting is also behind AE_MCP_ENABLE_PREFS; this suite is about
+  // the confirm contract, so open that gate here (it is tested in policy.test).
+  beforeEach(() => {
+    process.env.AE_MCP_ENABLE_PREFS = "1";
+  });
+  afterEach(() => {
+    delete process.env.AE_MCP_ENABLE_PREFS;
+  });
+
   const FLAGGED = [
     "pref.set",
     "pref.delete",

@@ -33,10 +33,13 @@ let tmp: string;
 
 beforeEach(() => {
   tmp = mkdtempSync(path.join(os.tmpdir(), "mcp-ae-instance-ops-"));
+  // instance.start's paths are subject to the path policy.
+  process.env.AE_MCP_ALLOWED_DIRS = tmp;
 });
 
 afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
+  delete process.env.AE_MCP_ALLOWED_DIRS;
 });
 
 describe("instance.* are Node-side", () => {
@@ -97,7 +100,7 @@ describe("instance.start refusals (nothing launched)", () => {
       copyTo: planted,
     });
     expect(res.ok).toBe(false);
-    expect(res.errorCode).toBe("IO");
+    expect(res.errorCode).toBe("FORBIDDEN");
     expect(res.error).toContain("IPC mailbox");
     await expect(fs.access(planted)).rejects.toThrow();
   });

@@ -67,6 +67,7 @@ registerOp({
 registerOp({
   name: "render.frame",
   category: "render",
+  pathParams: [{ name: "outPath", access: "write" }],
   description:
     "Render one frame to PNG (raw saveFrameToPng). As the LAST child of a batch.run, one call mutates and hands back visual proof. outPath must be absolute; raise ae_do's timeoutMs for slow renders. " +
     "CAUTION: in color-managed projects (project.get_settings workingSpace != 'None') this writes raw working-space values that look dark/wrong — use the ae_render_frame TOOL there, which converts to display sRGB.",

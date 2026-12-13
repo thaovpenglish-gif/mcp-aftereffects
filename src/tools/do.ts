@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { type AeErrorCode, errorResult } from "../errors.js";
 import { summarizeParams, suggestName, validateOpArgs } from "../opschema.js";
+import { applyPathPolicy } from "../path-policy.js";
 import { denyOperation, denyUnregisteredOperation } from "../policy.js";
 import {
   AMBIENT_CONTEXT_JSX,
@@ -119,6 +120,19 @@ export const doTool = defineTool({
       });
     }
 
+    // File paths are checked against AE_MCP_ALLOWED_DIRS here, on the Node
+    // side, before any request is built: ExtendScript resolves whatever path
+    // it is handed with no policy of its own. The canonical (symlink-free)
+    // paths replace the caller's spelling from here on.
+    const paths = applyPathPolicy(op, validated.value);
+    if (!paths.ok) {
+      return errorResult("FORBIDDEN", paths.error, {
+        details: { operation: op.name, param: paths.param },
+        hint: paths.hint,
+      });
+    }
+    const opArgs = paths.args;
+
     // Node-side operations (instance.start / stop / list) manage After Effects
     // from outside it: no ExtendScript, no undo group, no ambient context —
     // they report what they did and the transport they used.
@@ -126,7 +140,7 @@ export const doTool = defineTool({
       const started = Date.now();
       let opResult: unknown;
       try {
-        opResult = await op.run(validated.value, transport);
+        opResult = await op.run(opArgs, transport);
       } catch (err) {
         return errorResult(
           "TRANSPORT",
@@ -156,7 +170,7 @@ export const doTool = defineTool({
     }
 
     // Generate JSX from the operation's toJsx, then append ambient context gathering.
-    const userJsx = op.toJsx(validated.value);
+    const userJsx = op.toJsx(opArgs);
     const wrappedCode = `
         var _opResult = (function() {
             ${userJsx}
@@ -175,11 +189,11 @@ export const doTool = defineTool({
       // Undo/Redo opt out (Operation.undoGroup): they must reach AE with no
       // group open, or they resolve against this call's own group instead of
       // the previous call the caller means to revert.
-      undoGroup: wantsUndoGroup(op, validated.value),
+      undoGroup: wantsUndoGroup(op, opArgs),
       // Undo/Redo also opt out of dialog suppression (Operation.suppressDialogs)
       // — the suppression scope would swallow the undo the same way a group
       // does. Project boundary ops keep suppression despite running ungrouped.
-      suppressDialogs: wantsDialogSuppression(op, validated.value),
+      suppressDialogs: wantsDialogSuppression(op, opArgs),
       timeoutMs: doArgs.timeoutMs ?? 60_000,
     });
 

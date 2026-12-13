@@ -2,6 +2,9 @@
 // it: an operation that RETURNS `{ ok: false }` ran fine as far as the
 // transport is concerned, so "no comp matching Main" arrived as a success.
 
+import * as os from "node:os";
+import * as path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { errorEnvelope, errorResult, isRetryable } from "../src/errors.js";
@@ -10,6 +13,7 @@ import { doTool } from "../src/tools/do.js";
 import { renderFrameTool } from "../src/tools/render-frame.js";
 import type { EvalResult } from "../src/transport/AeTransport.js";
 import "../src/operations/index.js";
+import { withEnv } from "./helpers/env.js";
 import { nullTransport } from "./helpers/null-transport.js";
 
 function evalResult(over: Partial<EvalResult>): EvalResult {
@@ -105,9 +109,11 @@ describe("ae_render_frame", () => {
     const transport = nullTransport({
       result: { ok: false, error: "no comp matching Nope" },
     });
-    const res = await renderFrameTool.handler(
-      { compNameOrId: "Nope", time: 0, outPath: "C:/tmp/x.png" },
-      transport,
+    const res = await withEnv({ AE_MCP_ALLOWED_DIRS: os.tmpdir() }, () =>
+      renderFrameTool.handler(
+        { compNameOrId: "Nope", time: 0, outPath: path.join(os.tmpdir(), "x.png") },
+        transport,
+      ),
     );
     expect(res.isError).toBe(true);
     expect(structured(res).error).toMatchObject({ code: "OPERATION_FAILED" });

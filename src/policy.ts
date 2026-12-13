@@ -3,6 +3,8 @@
 //   AE_MCP_READONLY=1          — nothing may modify the AE project
 //   AE_MCP_ALLOW_CATEGORIES=…  — comma-separated operation-category allowlist
 //   AE_MCP_ENABLE_EVAL=1       — opt in to `eval.run` (arbitrary ExtendScript)
+//   AE_MCP_ENABLE_PREFS=1      — opt in to pref.set / pref.delete / pref.set_setting
+//   AE_MCP_ALLOWED_DIRS=…      — where file paths may point (see path-policy.ts)
 //
 // `eval.run` is opt-in because it is code execution with the full authority
 // of the After Effects process (file I/O, system.callSystem, Socket); a
@@ -36,6 +38,25 @@ export function evalRunEnabled(): boolean {
   return process.env.AE_MCP_ENABLE_EVAL === "1";
 }
 
+/**
+ * Preference WRITES are opt-in, like eval. `confirm: true` (the appConfig
+ * contract) is a flag the model sets itself, so on its own it is no barrier
+ * against a model steered by text it read — and app.preferences reaches
+ * everything, including the scripting-security switches ("Allow Scripts to
+ * Write Files and Access Network"). Reading preferences stays available.
+ */
+export function prefWritesEnabled(): boolean {
+  if (readOnlyMode()) return false;
+  return process.env.AE_MCP_ENABLE_PREFS === "1";
+}
+
+/** Operations gated by AE_MCP_ENABLE_PREFS. */
+export const PREF_WRITE_OPS: ReadonlySet<string> = new Set([
+  "pref.set",
+  "pref.delete",
+  "pref.set_setting",
+]);
+
 export function readOnlyMode(): boolean {
   return process.env.AE_MCP_READONLY === "1";
 }
@@ -67,7 +88,15 @@ export function denyOperation(op: Operation): Denial | null {
     };
   }
   if (op.category === "eval" && !evalRunEnabled()) return EVAL_DENIAL;
+  if (PREF_WRITE_OPS.has(op.name) && !prefWritesEnabled()) return prefDenial(op.name);
   return null;
+}
+
+function prefDenial(name: string): Denial {
+  return {
+    message: `${name} is disabled on this server (preference writes are opt-in)`,
+    hint: "Set AE_MCP_ENABLE_PREFS=1 (and unset AE_MCP_READONLY) in the server's environment to allow writing After Effects preferences. pref.get / pref.get_setting stay available.",
+  };
 }
 
 const EVAL_DENIAL: Denial = {
@@ -111,5 +140,6 @@ export function policySummary(): string {
   const allowed = allowedCategories();
   parts.push(allowed ? `categories=${Array.from(allowed).sort().join("|")}` : "categories=all");
   parts.push(evalRunEnabled() ? "eval.run=ENABLED" : "eval.run=disabled");
+  parts.push(prefWritesEnabled() ? "pref writes=ENABLED" : "pref writes=disabled");
   return parts.join(", ");
 }

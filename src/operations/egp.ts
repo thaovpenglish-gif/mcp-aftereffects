@@ -108,6 +108,7 @@ registerOp({
 registerOp({
   name: "egp.export_mogrt",
   category: "egp",
+  pathParams: [{ name: "path", access: "write" }],
   description:
     "Export a comp as a Motion Graphics Template (.mogrt) file for Premiere Pro (CompItem.exportAsMotionGraphicsTemplate).",
   params: [

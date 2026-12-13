@@ -119,6 +119,7 @@ registerOp({
 registerOp({
   name: "layer.apply_preset",
   category: "layer",
+  pathParams: [{ name: "path", access: "read" }],
   description:
     "Apply an animation preset (.ffx file) to a layer — applies effects/keyframes in one call.",
   params: [

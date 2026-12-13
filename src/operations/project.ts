@@ -6,6 +6,7 @@ import { UNDO_COMMAND_ID } from "./command.js";
 registerOp({
   name: "project.open",
   category: "project",
+  pathParams: [{ name: "path", access: "read" }],
   description: "Open a .aep project file. Closes the current project without saving.",
   params: [
     { name: "path", type: "string", description: "Absolute path to .aep file", required: true },
@@ -37,6 +38,7 @@ registerOp({
 registerOp({
   name: "project.import_file",
   category: "project",
+  pathParams: [{ name: "path", access: "read" }],
   description:
     "Import a file (image, video, audio) into the project as footage. Pass sequence=true with the first file of an image sequence to import the whole sequence.",
   params: [
@@ -762,6 +764,7 @@ registerOp({
 registerOp({
   name: "project.parse_swatch",
   category: "project",
+  pathParams: [{ name: "path", access: "read" }],
   readOnly: true,
   description:
     "Parse an Adobe swatch file (.ase) and return its colors (app.parseSwatchFile) - feed brand palettes to fills, solids, and text colors.",
@@ -813,6 +816,7 @@ registerOp({
 registerOp({
   name: "project.set_default_import_folder",
   category: "project",
+  pathParams: [{ name: "path", access: "read" }],
   appConfig: true,
   description:
     "Set the folder shown by default in the file import dialog (Project.setDefaultImportFolder).",
@@ -951,6 +955,7 @@ registerOp({
 registerOp({
   name: "project.merge",
   category: "project",
+  pathParams: [{ name: "path", access: "read" }],
   description:
     "Import another .aep into the current project as a folder (After Effects' own project import): every " +
     "comp, footage item and folder of `path` lands under one new folder with names preserved, and nothing " +

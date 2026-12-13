@@ -5,6 +5,7 @@
 // The registry is the single source of truth for ae_catalog and ae_do.
 // Adding a new operation = adding one entry to this map.
 
+import type { PathParam } from "./path-policy.js";
 import type { AeTransport } from "./transport/AeTransport.js";
 
 export type ParamType = "string" | "number" | "boolean" | "array" | "object" | "any";
@@ -49,6 +50,15 @@ export interface Operation {
    * USER explicitly asked for this configuration change.
    */
   appConfig?: boolean;
+  /**
+   * Parameters that carry a file or folder path the operation reads or writes.
+   * ae_do and batch.run run each through the path policy (src/path-policy.ts,
+   * AE_MCP_ALLOWED_DIRS) BEFORE codegen or `run`, refuse paths outside the
+   * allow-list, and replace the value with its canonical form — so the
+   * ExtendScript (or Node code) only ever sees a checked, symlink-free path.
+   * Any new parameter that names a file MUST be listed here.
+   */
+  pathParams?: readonly PathParam[];
   /**
    * Whether this call may run inside the dispatcher's automatic undo group.
    * Omitted means yes, which is right for everything that MUTATES the project.

@@ -2,8 +2,8 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
 
-import { rejectedOutputPath } from "../config.js";
 import { errorResult } from "../errors.js";
+import { checkPath } from "../path-policy.js";
 import { defineTool, jsonResult, toMcpResult } from "./define-tool.js";
 
 export const projectExportTool = defineTool({
@@ -13,14 +13,17 @@ export const projectExportTool = defineTool({
     "Serialize the entire project to JSON (folders, comps, layers, keyframes, effects, " +
     "shapes, markers, time remap, solids, file refs). Write to `outPath` or return inline.",
   group: "document",
-  blockedInReadOnly: false,
+  // Counts as a write: with outPath it creates or overwrites a file on disk,
+  // so AE_MCP_READONLY withholds the tool entirely (registration is static,
+  // so the inline form goes with it).
+  blockedInReadOnly: true,
   effect: "write",
   inputShape: {
     outPath: z
       .string()
       .optional()
       .describe(
-        "If set, write the exported JSON to this absolute path on disk. " +
+        "If set, write the exported JSON to this absolute path on disk (must be inside AE_MCP_ALLOWED_DIRS). " +
           "If omitted, the JSON is returned inline in the tool response (can get large).",
       ),
     pretty: z
@@ -31,14 +34,16 @@ export const projectExportTool = defineTool({
       ),
   },
   handler: async (args, transport) => {
+    let abs: string | null = null;
     if (args.outPath) {
-      const rejection = rejectedOutputPath(args.outPath);
-      if (rejection !== null) {
-        return errorResult("IO", rejection, {
-          details: { outPath: path.resolve(args.outPath) },
-          hint: "Write the document somewhere outside the mailbox, or omit outPath to receive it inline.",
+      const check = checkPath(args.outPath, "write", "outPath");
+      if (!check.ok) {
+        return errorResult("FORBIDDEN", check.error, {
+          details: { outPath: args.outPath },
+          hint: `${check.hint} Or omit outPath to receive the document inline.`,
         });
       }
+      abs = check.path;
     }
     const code = `
         var doc = AE.exportProject();
@@ -56,8 +61,7 @@ export const projectExportTool = defineTool({
     const pretty = args.pretty ?? !!args.outPath;
     const jsonText = JSON.stringify(doc, null, pretty ? 2 : 0);
 
-    if (args.outPath) {
-      const abs = path.resolve(args.outPath);
+    if (abs !== null) {
       try {
         await fs.mkdir(path.dirname(abs), { recursive: true });
         await fs.writeFile(abs, jsonText, "utf8");

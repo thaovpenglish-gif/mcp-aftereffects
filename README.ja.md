@@ -152,7 +152,7 @@ After Effects が標準のインストール場所にない場合は、`AE_MCP_E
 After Effects は `AfterFX.exe -m` で複数同時に起動でき、それぞれが別のプロジェクトを持てます。標準の状態では、サーバーが届くのは通常起動した最初の 1 つだけです。`-m` で起動したインスタンスには、サーバーが送るスクリプトが一切届きません。これらを扱うには、常駐エージェントを一度インストールします。
 
 ```bash
-npx @kumoproductions/mcp-aftereffects install-agent
+npx @kumoproductions/mcp-aftereffects install-agent --yes   # read HARDENING.md first
 ```
 
 After Effects のユーザー単位の `Scripts/Startup` フォルダに小さな起動スクリプトが置かれます（管理者権限は不要です。After Effects をアップデートしたら再度実行してください）。次回起動から、`-m` のものも含めてすべてのインスタンスが自分専用のメールボックスを持ち、サーバーはどのインスタンスと話すかを選べるようになります。

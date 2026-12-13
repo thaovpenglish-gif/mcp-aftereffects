@@ -3,6 +3,7 @@
 // ae_do("batch.run", { ops: [...] }) executes them sequentially in one shot.
 
 import { summarizeParams, validateOpArgs } from "../opschema.js";
+import { applyPathPolicy } from "../path-policy.js";
 import { denyOperation, denyUnregisteredOperation } from "../policy.js";
 import { denyAppConfig, getOp, jsxVal, registerOp, wantsUndoGroup } from "../registry.js";
 
@@ -94,12 +95,20 @@ registerOp({
         continue;
       }
 
+      // Same path policy as the top-level ae_do path: a child's file paths
+      // are checked (and canonicalized) before its ExtendScript is generated.
+      const paths = applyPathPolicy(op, validated.value);
+      if (!paths.ok) {
+        opBlocks.push(rejectBlock(i, `${paths.error} — ${paths.hint}`, stopOnError));
+        continue;
+      }
+
       // A batch IS one undo group, so a child that must run outside one has no
       // way to get what it needs here: Undo/Redo would resolve against the
       // batch's own open group instead of the previous call. Rejected at
       // codegen — the sibling mutations still run, and the caller is told to
       // issue this one on its own.
-      if (!wantsUndoGroup(op, validated.value)) {
+      if (!wantsUndoGroup(op, paths.args)) {
         opBlocks.push(
           rejectBlock(
             i,
@@ -110,7 +119,7 @@ registerOp({
         continue;
       }
 
-      const jsx = op.toJsx(validated.value);
+      const jsx = op.toJsx(paths.args);
       opBlocks.push(`
                 if (!_stopped) {
                     try {

@@ -12,8 +12,8 @@ import {
   type FrameAnalysis,
 } from "../color/sheet.js";
 import { profileForWorkingSpace, sceneLinearToDisplaySrgb } from "../color/transform.js";
-import { rejectedOutputPath } from "../config.js";
 import { errorResult } from "../errors.js";
+import { checkPath } from "../path-policy.js";
 import { readOnlyMode } from "../policy.js";
 import { RENDER_FRAME_FN } from "../operations/snippets.js";
 import { jsxVal } from "../registry.js";
@@ -165,22 +165,27 @@ export const renderFrameTool = defineTool({
         hint: "`time: 1.5` renders one frame; `times: [0, 1, 2]` renders several in one call.",
       });
     }
-    const rejection = rejectedOutputPath(args.outPath);
-    if (rejection !== null) {
-      return errorResult("IO", rejection, {
-        details: { outPath: path.resolve(args.outPath) },
-        hint: "Render to a path outside the mailbox.",
+    // Both output paths go through the path policy (AE_MCP_ALLOWED_DIRS, and
+    // never the IPC mailbox); AE and the PNG post-processing below only ever
+    // see the canonical forms. Multi-frame files (<stem>_<i>.png) and the
+    // default sheet path derive from outPath and stay in its directory.
+    const check = checkPath(args.outPath, "write", "outPath");
+    if (!check.ok) {
+      return errorResult("FORBIDDEN", check.error, {
+        details: { outPath: args.outPath },
+        hint: check.hint,
       });
     }
-    const abs = path.resolve(args.outPath).replace(/\\/g, "/");
+    const abs = check.path.replace(/\\/g, "/");
     if (args.contactSheet?.outPath !== undefined) {
-      const sheetRejection = rejectedOutputPath(args.contactSheet.outPath);
-      if (sheetRejection !== null) {
-        return errorResult("IO", sheetRejection, {
-          details: { outPath: path.resolve(args.contactSheet.outPath) },
-          hint: "Write the contact sheet to a path outside the mailbox.",
+      const sheetCheck = checkPath(args.contactSheet.outPath, "write", "contactSheet.outPath");
+      if (!sheetCheck.ok) {
+        return errorResult("FORBIDDEN", sheetCheck.error, {
+          details: { outPath: args.contactSheet.outPath },
+          hint: sheetCheck.hint,
         });
       }
+      args = { ...args, contactSheet: { ...args.contactSheet, outPath: sheetCheck.path } };
     }
     return nativeFlow(args, abs, transport);
   },

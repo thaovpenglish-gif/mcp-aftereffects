@@ -26,6 +26,7 @@ import {
   requestPathFor,
   resolveAfterFxPath,
   responsePathFor,
+  runtimeDirRefusal,
   runtimeDirWarnings,
 } from "../config.js";
 import type { AeErrorCode } from "../errors.js";
@@ -155,6 +156,12 @@ export class FileIpcTransport implements AeTransport {
   private inflight: Promise<unknown> = Promise.resolve();
   /** Non-null when the mailbox directory is unusable; reported per call. */
   private readonly setupError: string | null = null;
+  /**
+   * Non-null when AE_MCP_RUNTIME_DIR names a mailbox that others could write
+   * to (see runtimeDirRefusal). The server refuses to start on it; nothing is
+   * created or written there.
+   */
+  readonly startupRefusal: string | null = null;
   private readonly instanceOption: string | null | undefined;
   private readonly spawnFn: SpawnFn;
   private readonly scanDialogs: () => Promise<AeDialog[]>;
@@ -163,12 +170,26 @@ export class FileIpcTransport implements AeTransport {
     this.instanceOption = options.instance;
     this.spawnFn = options.spawn ?? ((command, args, opts) => nodeSpawn(command, args, opts));
     this.scanDialogs = options.scanDialogs ?? (() => scanAeDialogs());
+    const refusal = runtimeDirRefusal();
+    if (refusal !== null) {
+      this.startupRefusal = refusal;
+      this.setupError = refusal;
+      return;
+    }
     try {
       // 0o700: write access to the mailbox is code execution inside AE (see
       // RUNTIME_DIR_MODE). recursive:true applies the mode to what it creates;
       // a directory that already exists keeps its mode, which is what
       // runtimeDirWarnings reports on below.
       mkdirSync(RUNTIME_DIR, { recursive: true, mode: RUNTIME_DIR_MODE });
+      // Again now that the directory exists: whatever mkdir found (or raced
+      // with) must pass the same test before the pointer is written.
+      const after = runtimeDirRefusal();
+      if (after !== null) {
+        this.startupRefusal = after;
+        this.setupError = after;
+        return;
+      }
       if (RUNTIME_DIR_IS_CUSTOM) {
         // dispatcher.jsx and agent.jsx derive the default mailbox path
         // themselves; when AE_MCP_RUNTIME_DIR moves it, this pointer is how

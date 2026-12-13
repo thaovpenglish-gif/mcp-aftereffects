@@ -2,7 +2,10 @@
 // the multi-target read tools: what turns a mutate → verify loop, or a
 // whole-comp audit, into ONE call instead of N.
 
-import { afterEach, describe, expect, it } from "vitest";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { denyOperation } from "../src/policy.js";
 import { getOp } from "../src/registry.js";
@@ -17,10 +20,16 @@ import { nullTransport } from "./helpers/null-transport.js";
  * everywhere else, so hardcoding it made this suite pass locally and fail on
  * Linux CI for a reason unrelated to what it tests.
  */
-const ABS_OUT_PATH = process.platform === "win32" ? "C:/tmp/check.png" : "/tmp/check.png";
+const ABS_OUT_PATH = path.join(os.tmpdir(), "check.png");
+
+// render.frame's outPath is subject to the path policy: allow the temp dir.
+beforeEach(() => {
+  process.env.AE_MCP_ALLOWED_DIRS = os.tmpdir();
+});
 
 afterEach(() => {
   delete process.env.AE_MCP_READONLY;
+  delete process.env.AE_MCP_ALLOWED_DIRS;
 });
 
 describe("read/render operation twins", () => {

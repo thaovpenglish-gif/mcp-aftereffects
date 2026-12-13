@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -106,6 +106,137 @@ export function rejectedOutputPath(outPath: string): string | null {
         `refusing to write inside the mcp-aftereffects IPC mailbox (${root}). ` +
         "That directory is the transport's trust boundary — pick a path outside it."
       );
+    }
+  }
+  return null;
+}
+
+// --- Refusing an unsafe custom mailbox ----------------------------------------
+//
+// AE_MCP_RUNTIME_DIR moves the mailbox. Write access to the mailbox is code
+// execution inside After Effects, so a custom location that someone else can
+// write to (or swap out) is not something to warn about and carry on — the
+// server refuses to start. POSIX only: Windows ACLs are not readable from Node
+// (uncheckedMailboxAclWarning covers that side).
+
+/** Shared temp roots: a mailbox under these must sit in a private per-user subdir. */
+export const SHARED_TMP_ROOTS = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"];
+
+function insideDir(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** realpath of the nearest existing ancestor, plus the remainder. */
+function resolveThroughExisting(abs: string): string {
+  const missing: string[] = [];
+  let cur = path.resolve(abs);
+  for (;;) {
+    try {
+      lstatSync(cur);
+      const real = realpathSync.native(cur);
+      return missing.length > 0 ? path.join(real, ...missing) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(abs);
+      missing.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export interface RuntimeDirProbe {
+  platform?: NodeJS.Platform;
+  uid?: number;
+  isCustom?: boolean;
+  /** Override SHARED_TMP_ROOTS (tests). */
+  sharedRoots?: string[];
+}
+
+/**
+ * Non-null (the reason) when the mailbox directory must not be used. Applies
+ * to an AE_MCP_RUNTIME_DIR override only; the default under the per-user OS
+ * temp dir is reported on by the warnings below instead. Refused:
+ *   - a directory not owned by the current user,
+ *   - a group- or world-writable directory,
+ *   - anything under /tmp, /private/tmp, /var/tmp that is not inside a
+ *     per-user subdirectory owned by the current user with mode 0700
+ *     (a missing one is fine — it is created 0700 — but every component that
+ *     already exists must pass).
+ * Symlinks are resolved first, so a link into someone else's directory fails.
+ */
+export function runtimeDirRefusal(
+  dir: string = RUNTIME_DIR,
+  probe: RuntimeDirProbe = {},
+): string | null {
+  const platform = probe.platform ?? process.platform;
+  const isCustom = probe.isCustom ?? RUNTIME_DIR_IS_CUSTOM;
+  if (!isCustom || platform === "win32") return null;
+  const uid = probe.uid ?? (typeof process.getuid === "function" ? process.getuid() : -1);
+  const fix =
+    "Unset AE_MCP_RUNTIME_DIR to use the per-user default, or point it at a directory you own " +
+    "with mode 0700 (e.g. mkdir -m 700 ~/.mcp-aftereffects-runtime).";
+  const real = resolveThroughExisting(dir);
+
+  const checkOwned = (p: string, privateOnly: boolean): string | null => {
+    let st;
+    try {
+      st = statSync(p);
+    } catch {
+      return null; // not there yet — created 0700 by the transport
+    }
+    if (!st.isDirectory()) return `${p} is not a directory`;
+    if (st.uid !== uid) return `${p} is owned by uid ${st.uid}, not the current user (uid ${uid})`;
+    const mode = st.mode & 0o777;
+    if (privateOnly && (mode & 0o077) !== 0) {
+      return `${p} has mode ${mode.toString(8)}; a mailbox under a shared temp dir needs a per-user directory with mode 700`;
+    }
+    if ((mode & 0o022) !== 0) {
+      return `${p} is ${(mode & 0o002) !== 0 ? "world" : "group"}-writable (mode ${mode.toString(8)})`;
+    }
+    return null;
+  };
+
+  const sharedRoot = (probe.sharedRoots ?? SHARED_TMP_ROOTS)
+    .map((r) => path.resolve(r))
+    .find((r) => insideDir(r, real));
+  if (sharedRoot !== undefined) {
+    const rel = path.relative(sharedRoot, real);
+    if (rel === "") {
+      return `AE_MCP_RUNTIME_DIR=${dir} is the shared temp directory ${sharedRoot} itself. ${fix}`;
+    }
+    // Every existing component from the per-user subdir down to the mailbox.
+    const parts = rel.split(path.sep);
+    let cur = sharedRoot;
+    for (let i = 0; i < parts.length; i++) {
+      cur = path.join(cur, parts[i]);
+      const problem = checkOwned(cur, i === 0);
+      if (problem) {
+        return `refusing AE_MCP_RUNTIME_DIR=${dir}: ${problem}. Anyone who can write there can execute code inside After Effects. ${fix}`;
+      }
+    }
+    return null;
+  }
+
+  const problem = checkOwned(real, false);
+  if (problem) {
+    return `refusing AE_MCP_RUNTIME_DIR=${dir}: ${problem}. Anyone who can write there can execute code inside After Effects. ${fix}`;
+  }
+  if (!existsSync(real)) {
+    // Will be created: the nearest existing ancestor must not let others
+    // pre-empt or swap the new directory.
+    let anc = path.dirname(real);
+    while (!existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);
+    try {
+      const st = statSync(anc);
+      if (st.uid !== uid && (st.mode & 0o002) !== 0) {
+        return (
+          `refusing AE_MCP_RUNTIME_DIR=${dir}: it would be created inside ${anc}, which is world-writable ` +
+          `and not owned by the current user. ${fix}`
+        );
+      }
+    } catch {
+      /* unknowable — the post-creation check in the transport still runs */
     }
   }
   return null;

@@ -157,7 +157,7 @@ For example, you can limit permissions to only keyframe-related operations depen
 After Effects can run several copies at once (`AfterFX.exe -m`), each with its own project. Out of the box the server reaches only the first, normally started copy: instances started with `-m` never receive the scripts it launches. To drive them, install the resident agent once:
 
 ```bash
-npx @kumoproductions/mcp-aftereffects install-agent
+npx @kumoproductions/mcp-aftereffects install-agent --yes   # read HARDENING.md first
 ```
 
 This drops a small startup script into After Effects' user-level `Scripts/Startup` folder (no admin rights needed; run it again after an After Effects update). From the next launch on, every instance — including `-m` ones — serves a mailbox of its own, and the server picks which instance to talk to:

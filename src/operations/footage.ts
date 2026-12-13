@@ -14,6 +14,7 @@ function jsxFootagePreamble(args: Record<string, unknown>): string {
 registerOp({
   name: "footage.replace",
   category: "footage",
+  pathParams: [{ name: "path", access: "read" }],
   description:
     "Relink a footage item to a different file (FootageItem.replace). Layers using the item keep keyframes/effects. Pass sequence=true to relink to an image sequence.",
   params: [
@@ -347,6 +348,7 @@ registerOp({
 registerOp({
   name: "footage.set_proxy",
   category: "footage",
+  pathParams: [{ name: "path", access: "read" }],
   description:
     "Set or clear a proxy on any project item (comp or footage): a file, an image sequence, a solid color, or a placeholder. Omit path/solidColor/placeholder to remove the proxy.",
   params: [
